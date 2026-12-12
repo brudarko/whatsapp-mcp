@@ -380,6 +380,39 @@ account administers (`can_post`). Media paths follow the same confinement as
 - `message` (optional): text, or caption when `media_path` is given
 - `media_path` (optional): absolute path to an image, video or document
 
+#### Message actions
+
+| Tool | What it does |
+|------|--------------|
+| `delete_message` | Delete for everyone (`for_everyone=true`, own messages or as group admin) or only for this account |
+| `edit_message` | Edit the text of an own message (WhatsApp allows 15 minutes) |
+| `forward_message` | Forward a stored text/image/video/audio/document/sticker with the "Forwarded" label |
+| `pin_message` | Pin/unpin for everyone in the chat for `24h`, `7d` or `30d` |
+| `star_message` | Star/unstar (synced to this account's devices) |
+| `send_location` | Send a location pin (latitude, longitude, optional name/address) |
+| `send_contact` | Send a contact card (name + phone) |
+| `send_sticker` | Send an image as a sticker; non-WebP is converted to 512×512 WebP (FFmpeg with libwebp, or `cwebp`) |
+| `create_poll` / `vote_poll` / `get_poll_results` | Create polls, vote, and read tallies with voter names |
+
+Incoming polls and locations are now stored as readable text (`📊 …`, `📍 …`).
+Poll votes are end-to-end encrypted; the bridge decrypts and records them in
+`poll_votes`, so results cover votes cast while it was running.
+
+#### Groups
+
+`list_groups`, `get_group_info`, `create_group`, `update_group_participants`
+(`add`/`remove`/`promote`/`demote`), `set_group_name`, `set_group_description`,
+`set_group_photo` (cropped to a square 4:2:0 JPEG; WhatsApp refuses blank or
+single-color images), `get_group_invite_link` (optionally `reset`), `leave_group`.
+Most changes need admin rights; per-member failures (privacy settings, recently
+left) are reported individually.
+
+#### Channel extras
+
+`react_to_channel_post`, `view_channel_media` (images/stickers as images,
+video as first frame, documents as text), `edit_channel_post`,
+`delete_channel_post`, `follow_channel` (JID or invite link), `create_channel`.
+
 #### `transcribe_audio`
 
 Transcribe a voice note with whisper.cpp (the default) or an OpenAI-compatible

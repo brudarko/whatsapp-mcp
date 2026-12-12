@@ -19,8 +19,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -273,6 +275,8 @@ func buildNewsletterMediaMessage(mediaPath, caption string, upload whatsmeow.Upl
 }
 
 func registerNewsletterEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http.HandlerFunc, client *whatsmeow.Client, allowedMediaRoots []string) {
+	registerNewsletterExtraEndpoints(mux, auth, client, allowedMediaRoots)
+
 	mux.HandleFunc("/api/newsletters", auth(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -418,4 +422,293 @@ func registerNewsletterEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc)
 			"timestamp":  resp.Timestamp,
 		})
 	}))
+}
+
+// newsletterDownloadable picks the downloadable media of a channel post and
+// the extension its file should get.
+func newsletterDownloadable(msg *waProto.Message) (whatsmeow.DownloadableMessage, string, string, string) {
+	extFor := func(mimetype, fallback string) string {
+		if exts, _ := mime.ExtensionsByType(strings.Split(mimetype, ";")[0]); len(exts) > 0 {
+			return exts[len(exts)-1]
+		}
+		return fallback
+	}
+	switch {
+	case msg.GetImageMessage() != nil:
+		m := msg.GetImageMessage()
+		return m, "image", extFor(m.GetMimetype(), ".jpg"), ""
+	case msg.GetVideoMessage() != nil:
+		m := msg.GetVideoMessage()
+		return m, "video", extFor(m.GetMimetype(), ".mp4"), ""
+	case msg.GetAudioMessage() != nil:
+		m := msg.GetAudioMessage()
+		return m, "audio", extFor(m.GetMimetype(), ".ogg"), ""
+	case msg.GetDocumentMessage() != nil:
+		m := msg.GetDocumentMessage()
+		ext := strings.ToLower(filepath.Ext(m.GetFileName()))
+		if ext == "" {
+			ext = extFor(m.GetMimetype(), "")
+		}
+		return m, "document", ext, m.GetFileName()
+	case msg.GetStickerMessage() != nil:
+		m := msg.GetStickerMessage()
+		return m, "sticker", ".webp", ""
+	}
+	return nil, "", "", ""
+}
+
+// fetchNewsletterPost loads one channel post by server ID.
+func fetchNewsletterPost(ctx context.Context, client *whatsmeow.Client, jid types.JID, serverID int) (*types.NewsletterMessage, error) {
+	msgs, err := client.GetNewsletterMessages(ctx, jid, &whatsmeow.GetNewsletterMessagesParams{
+		Count:  1,
+		Before: types.MessageServerID(serverID + 1),
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range msgs {
+		if m != nil && int(m.MessageServerID) == serverID {
+			return m, nil
+		}
+	}
+	return nil, fmt.Errorf("post %d not found in channel", serverID)
+}
+
+func requireNewsletterAdmin(ctx context.Context, w http.ResponseWriter, client *whatsmeow.Client, jid types.JID) (*types.NewsletterMetadata, bool) {
+	meta, err := client.GetNewsletterInfo(ctx, jid)
+	if err != nil {
+		writeNewsletterError(w, http.StatusBadGateway, fmt.Sprintf("Failed to load channel: %v", err))
+		return nil, false
+	}
+	if meta.ViewerMeta == nil || !newsletterCanPost(meta.ViewerMeta.Role) {
+		writeNewsletterError(w, http.StatusForbidden, "This account is not an admin of the channel")
+		return nil, false
+	}
+	return meta, true
+}
+
+func registerNewsletterExtraEndpoints(mux *http.ServeMux, auth func(http.HandlerFunc) http.HandlerFunc, client *whatsmeow.Client, allowedMediaRoots []string) {
+	type postRef struct {
+		JID       string `json:"jid"`
+		ServerID  int    `json:"server_id"`
+		MessageID string `json:"message_id"`
+		Reaction  string `json:"reaction"`
+		Message   string `json:"message"`
+	}
+	begin := func(w http.ResponseWriter, r *http.Request, req *postRef) (types.JID, context.Context, context.CancelFunc, bool) {
+		if !decodeJSON(w, r, req) || !requireConnected(w, client) {
+			return types.EmptyJID, nil, nil, false
+		}
+		jid, err := parseNewsletterJID(req.JID)
+		if err != nil {
+			writeNewsletterError(w, http.StatusBadRequest, err.Error())
+			return types.EmptyJID, nil, nil, false
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), newsletterRequestTimeout)
+		return jid, ctx, cancel, true
+	}
+
+	mux.HandleFunc("/api/newsletters/react", auth(func(w http.ResponseWriter, r *http.Request) {
+		var req postRef
+		jid, ctx, cancel, ok := begin(w, r, &req)
+		if !ok {
+			return
+		}
+		defer cancel()
+		if req.ServerID <= 0 {
+			writeNewsletterError(w, http.StatusBadRequest, "server_id is required")
+			return
+		}
+		if err := client.NewsletterSendReaction(ctx, jid, types.MessageServerID(req.ServerID), req.Reaction, ""); err != nil {
+			writeNewsletterError(w, http.StatusBadGateway, fmt.Sprintf("Error reacting: %v", err))
+			return
+		}
+		msg := "Reacted " + req.Reaction
+		if req.Reaction == "" {
+			msg = "Reaction removed"
+		}
+		writeNewsletterJSON(w, http.StatusOK, map[string]any{"success": true, "message": msg})
+	}))
+
+	mux.HandleFunc("/api/newsletters/media", auth(func(w http.ResponseWriter, r *http.Request) {
+		var req postRef
+		jid, ctx, cancel, ok := begin(w, r, &req)
+		if !ok {
+			return
+		}
+		defer cancel()
+		if req.ServerID <= 0 {
+			writeNewsletterError(w, http.StatusBadRequest, "server_id is required")
+			return
+		}
+		post, err := fetchNewsletterPost(ctx, client, jid, req.ServerID)
+		if err != nil {
+			writeNewsletterError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		dl, mediaType, ext, origName := newsletterDownloadable(post.Message)
+		if dl == nil {
+			writeNewsletterError(w, http.StatusBadRequest, "This post has no downloadable media")
+			return
+		}
+		chatDir, _, _, err := mediaDownloadStorePaths(jid.String(), mediaType, fmt.Sprintf("nl%d", req.ServerID), post.Timestamp)
+		if err != nil {
+			writeNewsletterError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		localPath := filepath.Join(chatDir, fmt.Sprintf("newsletter_%d_%s%s", req.ServerID, mediaType, ext))
+		if _, statErr := os.Stat(localPath); statErr != nil {
+			data, err := client.Download(ctx, dl)
+			if err != nil {
+				writeNewsletterError(w, http.StatusBadGateway, fmt.Sprintf("Error downloading media: %v", err))
+				return
+			}
+			if err := ensureOwnerOnlyDirectory(chatDir); err != nil {
+				writeNewsletterError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if err := os.WriteFile(localPath, data, 0o600); err != nil {
+				writeNewsletterError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		writeNewsletterJSON(w, http.StatusOK, map[string]any{
+			"success":    true,
+			"path":       localPath,
+			"media_type": mediaType,
+			"filename":   origName,
+			"caption":    extractTextContent(post.Message),
+		})
+	}))
+
+	mux.HandleFunc("/api/newsletters/edit", auth(func(w http.ResponseWriter, r *http.Request) {
+		var req postRef
+		jid, ctx, cancel, ok := begin(w, r, &req)
+		if !ok {
+			return
+		}
+		defer cancel()
+		if req.MessageID == "" || strings.TrimSpace(req.Message) == "" {
+			writeNewsletterError(w, http.StatusBadRequest, "message_id and message are required")
+			return
+		}
+		if _, ok := requireNewsletterAdmin(ctx, w, client, jid); !ok {
+			return
+		}
+		edit := client.BuildEdit(jid, req.MessageID, &waProto.Message{Conversation: proto.String(req.Message)})
+		if _, err := client.SendMessage(ctx, jid, edit); err != nil {
+			writeNewsletterError(w, http.StatusBadGateway, fmt.Sprintf("Error editing post: %v", err))
+			return
+		}
+		writeNewsletterJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Post edited"})
+	}))
+
+	mux.HandleFunc("/api/newsletters/delete", auth(func(w http.ResponseWriter, r *http.Request) {
+		var req postRef
+		jid, ctx, cancel, ok := begin(w, r, &req)
+		if !ok {
+			return
+		}
+		defer cancel()
+		if req.MessageID == "" {
+			writeNewsletterError(w, http.StatusBadRequest, "message_id is required")
+			return
+		}
+		if _, ok := requireNewsletterAdmin(ctx, w, client, jid); !ok {
+			return
+		}
+		if _, err := client.SendMessage(ctx, jid, client.BuildRevoke(jid, types.EmptyJID, req.MessageID)); err != nil {
+			writeNewsletterError(w, http.StatusBadGateway, fmt.Sprintf("Error deleting post: %v", err))
+			return
+		}
+		writeNewsletterJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Post deleted"})
+	}))
+
+	mux.HandleFunc("/api/newsletters/follow", auth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Channel string `json:"channel"`
+			Follow  bool   `json:"follow"`
+		}
+		if !decodeJSON(w, r, &req) || !requireConnected(w, client) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), newsletterRequestTimeout)
+		defer cancel()
+		var meta *types.NewsletterMetadata
+		var err error
+		if code, isLink := newsletterInviteCode(req.Channel); isLink {
+			meta, err = client.GetNewsletterInfoWithInvite(ctx, code)
+		} else {
+			var jid types.JID
+			if jid, err = parseNewsletterJID(req.Channel); err == nil {
+				meta, err = client.GetNewsletterInfo(ctx, jid)
+			}
+		}
+		if err != nil {
+			writeNewsletterError(w, http.StatusBadRequest, fmt.Sprintf("Channel not found: %v", err))
+			return
+		}
+		if req.Follow {
+			err = client.FollowNewsletter(ctx, meta.ID)
+		} else {
+			err = client.UnfollowNewsletter(ctx, meta.ID)
+		}
+		if err != nil {
+			writeNewsletterError(w, http.StatusBadGateway, fmt.Sprintf("Error updating subscription: %v", err))
+			return
+		}
+		verb := "Following"
+		if !req.Follow {
+			verb = "Unfollowed"
+		}
+		writeNewsletterJSON(w, http.StatusOK, map[string]any{"success": true, "message": verb + " " + meta.ThreadMeta.Name.Text, "channel": summarizeNewsletter(meta)})
+	}))
+
+	mux.HandleFunc("/api/newsletters/create", auth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			PicturePath string `json:"picture_path"`
+		}
+		if !decodeJSON(w, r, &req) || !requireConnected(w, client) {
+			return
+		}
+		if strings.TrimSpace(req.Name) == "" {
+			writeNewsletterError(w, http.StatusBadRequest, "name is required")
+			return
+		}
+		params := whatsmeow.CreateNewsletterParams{Name: strings.TrimSpace(req.Name), Description: req.Description}
+		if req.PicturePath != "" {
+			path, err := validateMediaPath(req.PicturePath, allowedMediaRoots)
+			if err != nil {
+				writeNewsletterError(w, http.StatusForbidden, fmt.Sprintf("picture_path rejected: %v", err))
+				return
+			}
+			if params.Picture, err = os.ReadFile(path); err != nil {
+				writeNewsletterError(w, http.StatusBadRequest, fmt.Sprintf("Error reading picture: %v", err))
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), newsletterRequestTimeout)
+		defer cancel()
+		meta, err := client.CreateNewsletter(ctx, params)
+		if err != nil {
+			writeNewsletterError(w, http.StatusBadGateway, fmt.Sprintf("Error creating channel: %v", err))
+			return
+		}
+		writeNewsletterJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Channel created", "channel": summarizeNewsletter(meta)})
+	}))
+}
+
+// newsletterInviteCode extracts the code from a channel link
+// (https://whatsapp.com/channel/CODE).
+func newsletterInviteCode(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	const marker = "whatsapp.com/channel/"
+	i := strings.Index(s, marker)
+	if i < 0 {
+		return "", false
+	}
+	code := strings.Trim(strings.SplitN(s[i+len(marker):], "?", 2)[0], "/")
+	return code, code != ""
 }

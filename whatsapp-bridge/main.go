@@ -295,6 +295,9 @@ func ensureMessageStoreSchema(db *sql.DB) error {
 	if err := ensureColumn(db, "messages", "quoted_message_id", "TEXT"); err != nil {
 		return fmt.Errorf("failed to ensure messages.quoted_message_id column: %w", err)
 	}
+	if err := ensurePollSchema(db); err != nil {
+		return fmt.Errorf("failed to ensure poll tables: %w", err)
+	}
 	return nil
 }
 
@@ -1133,6 +1136,14 @@ func extractTextContent(msg *waProto.Message) string {
 	// without this branch extractMediaInfo also returns "" for them and the
 	// message is silently dropped at the "no content and no media" gate in
 	// handleMessage: shared contacts were vanishing entirely.
+	if poll := pollCreationOf(msg); poll != nil {
+		return formatPollContent(poll.GetName(), pollOptionNames(poll), int(poll.GetSelectableOptionsCount()))
+	}
+	if loc := msg.GetLocationMessage(); loc != nil {
+		label := strings.TrimSpace(loc.GetName() + " " + loc.GetAddress())
+		return fmt.Sprintf("📍 %s (%.6f, %.6f)", label, loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
+	}
+
 	if contact := msg.GetContactMessage(); contact != nil {
 		if body := formatContactContent(contact.GetDisplayName(), contact.GetVcard()); body != "" {
 			return "📇 " + body
@@ -1536,7 +1547,7 @@ func resolveMentionJIDs(client *whatsmeow.Client, mentions []string) []string {
 }
 
 // Function to send a WhatsApp message
-func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, quotedMsgID string, quotedSenderJID string, quotedContent string, mentions []string) (bool, string) {
+func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, recipient string, message string, mediaPath string, quotedMsgID string, quotedSenderJID string, quotedContent string, mentions []string, opts ...sendOption) (bool, string) {
 	if !client.IsConnected() {
 		return false, "Not connected to WhatsApp"
 	}
@@ -1714,6 +1725,10 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 		case msg.DocumentMessage != nil:
 			msg.DocumentMessage.ContextInfo = &waProto.ContextInfo{MentionedJID: mentionedJIDs}
 		}
+	}
+
+	for _, opt := range opts {
+		opt(msg)
 	}
 
 	// Normalize @lid recipients to phone JID before the lookup. Chats are
@@ -2098,6 +2113,11 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	// Status updates are stored but never forwarded or auto-downloaded.
 	isStatus := msg.Info.Chat == types.StatusBroadcastJID
 	shouldForward := !isStatus && webhooksEnabled() && (forwardSelfMessages || !msg.Info.IsFromMe)
+
+	// Polls: remember options of new polls; record (and swallow) encrypted votes.
+	if handlePollEvents(client, messageStore, msg, chatJID, sender, logger) {
+		return
+	}
 
 	// Reactions arrive as their own message stanza rather than message content.
 	// Persist them in the messages table as media_type="reaction", with the
@@ -2516,6 +2536,12 @@ func newRESTMux(client *whatsmeow.Client, messageStore *MessageStore, port int, 
 
 	// Channels (newsletters): list, read, post (see newsletter.go)
 	registerNewsletterEndpoints(mux, auth, client, allowedMediaRoots)
+
+	// Delete/edit/forward/pin/star, location/contact/sticker, polls (see message_actions.go)
+	registerMessageActionEndpoints(mux, auth, client, messageStore, allowedMediaRoots)
+
+	// Groups (see groups.go)
+	registerGroupEndpoints(mux, auth, client, messageStore, allowedMediaRoots)
 
 	// Health check endpoint
 	mux.HandleFunc("/api/health", auth(func(w http.ResponseWriter, r *http.Request) {

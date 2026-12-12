@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from mcp.server.fastmcp import FastMCP, Image
 from pydantic import Field
 
+import actions
 import document_reader
 import media_preview
 import transcription
@@ -722,6 +723,453 @@ def send_channel_message(channel_jid: str, message: str = "", media_path: str = 
         A dictionary with success status, a status message and the post's IDs
     """
     return whatsapp_send_channel_message(channel_jid, message, media_path)
+
+
+# --------------------------------------------------------------------------
+# Message actions
+
+
+@mcp.tool()
+def delete_message(chat_jid: str, message_id: str, for_everyone: bool = True) -> dict[str, Any]:
+    """Delete a WhatsApp message, for everyone or only for this account.
+
+    for_everyone=True revokes the message on every participant's phone. That
+    works for this account's own messages (WhatsApp limits this to roughly two
+    days after sending) and, in groups where the account is admin, for other
+    people's messages. for_everyone=False hides it only on this account's
+    devices. Irreversible: confirm with the user first.
+
+    Args:
+        chat_jid: JID of the chat containing the message (from list_messages)
+        message_id: ID of the message
+        for_everyone: True to delete for everyone, False to delete only for me
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.delete_message(chat_jid, message_id, for_everyone)
+
+
+@mcp.tool()
+def edit_message(chat_jid: str, message_id: str, message: str) -> dict[str, Any]:
+    """Edit the text of a message this account sent (WhatsApp allows up to 15 minutes after sending).
+
+    Args:
+        chat_jid: JID of the chat containing the message
+        message_id: ID of the message to edit
+        message: The new text
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.edit_message(chat_jid, message_id, message)
+
+
+@mcp.tool()
+def forward_message(chat_jid: str, message_id: str, recipient: str) -> dict[str, Any]:
+    """Forward a message (text, image, video, audio, document or sticker) to another chat.
+
+    The copy shows the "Forwarded" label, like forwarding in the app.
+
+    Args:
+        chat_jid: JID of the chat the original message is in
+        message_id: ID of the message to forward
+        recipient: Phone number with country code (digits only) or a JID
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.forward_message(chat_jid, message_id, recipient)
+
+
+@mcp.tool()
+def pin_message(chat_jid: str, message_id: str, pin: bool = True, duration: str = "7d") -> dict[str, Any]:
+    """Pin or unpin a message at the top of a chat, for everyone in it.
+
+    Args:
+        chat_jid: JID of the chat containing the message
+        message_id: ID of the message
+        pin: True to pin, False to unpin
+        duration: How long it stays pinned: "24h", "7d" or "30d" (default "7d")
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.pin_message(chat_jid, message_id, pin, duration)
+
+
+@mcp.tool()
+def star_message(chat_jid: str, message_id: str, star: bool = True) -> dict[str, Any]:
+    """Star (favorite) or unstar a message. Only this account sees stars; they sync to its devices.
+
+    Args:
+        chat_jid: JID of the chat containing the message
+        message_id: ID of the message
+        star: True to star, False to unstar
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.star_message(chat_jid, message_id, star)
+
+
+@mcp.tool()
+def send_location(
+    recipient: str, latitude: float, longitude: float, name: str = "", address: str = ""
+) -> dict[str, Any]:
+    """Send a location pin.
+
+    Args:
+        recipient: Phone number with country code (digits only) or a JID
+        latitude: Latitude in decimal degrees (e.g. -27.5954)
+        longitude: Longitude in decimal degrees (e.g. -48.5480)
+        name: Optional place name shown on the pin
+        address: Optional address shown under the name
+
+    Returns:
+        A dictionary with success status, a status message and the message ID
+    """
+    return actions.send_location(recipient, latitude, longitude, name, address)
+
+
+@mcp.tool()
+def send_contact(recipient: str, name: str, phone_number: str) -> dict[str, Any]:
+    """Send a contact card someone can save or open a chat with.
+
+    Args:
+        recipient: Phone number with country code (digits only) or a JID
+        name: Name shown on the card
+        phone_number: The contact's phone number with country code (e.g. 5511999999999)
+
+    Returns:
+        A dictionary with success status, a status message and the message ID
+    """
+    return actions.send_contact(recipient, name, phone_number)
+
+
+@mcp.tool()
+def send_sticker(recipient: str, media_path: str) -> dict[str, Any]:
+    """Send an image as a sticker. Non-WebP images are converted to a 512x512 WebP with FFmpeg.
+
+    Args:
+        recipient: Phone number with country code (digits only) or a JID
+        media_path: Absolute path to the image (WebP, PNG, JPEG...), inside an allowed media folder
+
+    Returns:
+        A dictionary with success status, a status message and the message ID
+    """
+    return actions.send_sticker(recipient, media_path)
+
+
+@mcp.tool()
+def create_poll(recipient: str, question: str, options: list[str], multiple_answers: bool = False) -> dict[str, Any]:
+    """Create a poll in a chat or group.
+
+    Args:
+        recipient: Phone number with country code (digits only) or a JID (groups: ...@g.us)
+        question: The poll question
+        options: 2 to 12 distinct answer options
+        multiple_answers: Allow voters to pick more than one option (default False)
+
+    Returns:
+        A dictionary with success status, the poll's message_id and chat_jid
+    """
+    return actions.create_poll(recipient, question, options, 0 if multiple_answers else 1)
+
+
+@mcp.tool()
+def vote_poll(chat_jid: str, message_id: str, options: list[str]) -> dict[str, Any]:
+    """Vote in a poll. Pass the exact option texts; an empty list removes this account's vote.
+
+    Works for polls the bridge saw arrive (or created) while running.
+
+    Args:
+        chat_jid: JID of the chat containing the poll
+        message_id: ID of the poll message
+        options: Option texts to vote for
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.vote_poll(chat_jid, message_id, options)
+
+
+@mcp.tool()
+def get_poll_results(chat_jid: str, message_id: str) -> dict[str, Any]:
+    """Get a poll's question, options, vote counts and who voted for what.
+
+    Votes are counted from the moment the bridge saw the poll; votes cast
+    while it was offline before that are not known.
+
+    Args:
+        chat_jid: JID of the chat containing the poll
+        message_id: ID of the poll message (polls appear in list_messages starting with "📊")
+
+    Returns:
+        A dictionary with the question, per-option counts and voters
+    """
+    result = actions.poll_results(chat_jid, message_id)
+    if result.get("success"):
+        names: dict[str, str] = {}
+
+        def name_of(user: str) -> str:
+            if user not in names:
+                names[user] = whatsapp_get_sender_name(user) or user
+            return names[user]
+
+        for option in result.get("options", []):
+            option["voters"] = [name_of(v) for v in option.get("voters", [])]
+        result.pop("votes", None)
+    return result
+
+
+# --------------------------------------------------------------------------
+# Groups
+
+
+@mcp.tool()
+def list_groups() -> dict[str, Any]:
+    """List the groups this account is in, with JID, name, member count and whether it is admin."""
+    return actions.list_groups()
+
+
+@mcp.tool()
+def get_group_info(group_jid: str) -> dict[str, Any]:
+    """Get a group's name, description, settings and members (with admin flags).
+
+    Args:
+        group_jid: Group JID (e.g. "120363...@g.us")
+
+    Returns:
+        A dictionary with the group details
+    """
+    return actions.group_info(group_jid)
+
+
+@mcp.tool()
+def create_group(name: str, participants: list[str]) -> dict[str, Any]:
+    """Create a WhatsApp group. This account becomes its admin. Confirm with the user first.
+
+    People whose privacy settings block being added are reported per member;
+    send them the invite link (get_group_invite_link) instead.
+
+    Args:
+        name: Group name (up to 100 characters)
+        participants: Phone numbers with country code (digits only) or JIDs; may be empty
+
+    Returns:
+        A dictionary with success status and the new group's JID and members
+    """
+    return actions.create_group(name, participants)
+
+
+@mcp.tool()
+def update_group_participants(group_jid: str, action: str, participants: list[str]) -> dict[str, Any]:
+    """Add, remove, promote to admin or demote members of a group (needs admin). Confirm with the user first.
+
+    Args:
+        group_jid: Group JID
+        action: "add", "remove", "promote" or "demote"
+        participants: Phone numbers with country code (digits only) or JIDs
+
+    Returns:
+        A dictionary with a per-member result
+    """
+    return actions.update_group_participants(group_jid, action, participants)
+
+
+@mcp.tool()
+def set_group_name(group_jid: str, name: str) -> dict[str, Any]:
+    """Rename a group.
+
+    Args:
+        group_jid: Group JID
+        name: New name
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.set_group_name(group_jid, name)
+
+
+@mcp.tool()
+def set_group_description(group_jid: str, description: str) -> dict[str, Any]:
+    """Set a group's description. An empty string clears it.
+
+    Args:
+        group_jid: Group JID
+        description: New description
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.set_group_description(group_jid, description)
+
+
+@mcp.tool()
+def set_group_photo(group_jid: str, media_path: str) -> dict[str, Any]:
+    """Set a group's photo. The image is center-cropped to a square JPEG with FFmpeg.
+
+    Args:
+        group_jid: Group JID
+        media_path: Absolute path to the image, inside an allowed media folder
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.set_group_photo(group_jid, media_path)
+
+
+@mcp.tool()
+def get_group_invite_link(group_jid: str, reset: bool = False) -> dict[str, Any]:
+    """Get a group's invite link. reset=True revokes the current link and makes a new one.
+
+    Args:
+        group_jid: Group JID
+        reset: Revoke the old link and create a new one (default False)
+
+    Returns:
+        A dictionary with the invite link
+    """
+    return actions.group_invite_link(group_jid, reset)
+
+
+@mcp.tool()
+def leave_group(group_jid: str) -> dict[str, Any]:
+    """Leave a group. Confirm with the user first: rejoining needs an invite.
+
+    Args:
+        group_jid: Group JID
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.leave_group(group_jid)
+
+
+# --------------------------------------------------------------------------
+# Channel extras
+
+
+@mcp.tool()
+def react_to_channel_post(channel_jid: str, server_id: int, reaction: str = "👍") -> dict[str, Any]:
+    """React to a channel post with an emoji. An empty reaction removes it.
+
+    Args:
+        channel_jid: Channel JID from list_channels
+        server_id: The post's server_id from list_channel_messages
+        reaction: Emoji (default 👍); "" removes the reaction
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.react_to_channel_post(channel_jid, server_id, reaction)
+
+
+@mcp.tool()
+def view_channel_media(
+    channel_jid: str,
+    server_id: int,
+    max_dimension: PreviewDimension = media_preview.DEFAULT_MAX_DIMENSION,
+    max_chars: int = document_reader.DEFAULT_MAX_CHARS,
+) -> Any:
+    """Open the media of a channel post: images and stickers as images, videos as their
+    first frame, documents (PDF, DOCX...) as text.
+
+    Args:
+        channel_jid: Channel JID from list_channels
+        server_id: The post's server_id from list_channel_messages
+        max_dimension: Longest edge of a returned image (default 1024)
+        max_chars: Maximum characters of document text (default 20000)
+
+    Returns:
+        Image content, or a dictionary with the document text
+    """
+    downloaded = actions.download_channel_media(channel_jid, server_id)
+    if not downloaded.get("success"):
+        return downloaded
+    path, media_type = downloaded["path"], downloaded.get("media_type")
+    if media_type == "document":
+        try:
+            doc = document_reader.read_document(path, max_chars=max_chars)
+        except document_reader.DocumentError as exc:
+            return {"success": False, "message": str(exc), "filename": downloaded.get("filename")}
+        result: dict[str, Any] = {
+            "success": True,
+            "filename": downloaded.get("filename"),
+            "caption": downloaded.get("caption"),
+            "text": doc.text,
+            "truncated": doc.truncated,
+        }
+        if doc.page_images:
+            return [result, *(Image(data=png, format="png") for _page, png in doc.page_images)]
+        return result
+    if media_type == "audio":
+        return {"success": False, "message": "This post is audio; it cannot be shown as an image.", "path": path}
+    with tempfile.TemporaryDirectory() as work_dir:
+        try:
+            data, image_format = media_preview.render_preview(path, max_dimension=max_dimension, work_dir=work_dir)
+        except media_preview.PreviewError as exc:
+            return {"success": False, "message": str(exc)}
+    return Image(data=data, format=image_format)
+
+
+@mcp.tool()
+def edit_channel_post(channel_jid: str, message_id: str, message: str) -> dict[str, Any]:
+    """Edit the text of a post in a channel this account administers.
+
+    Args:
+        channel_jid: Channel JID from list_channels
+        message_id: The post's message_id from list_channel_messages
+        message: The new text
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.edit_channel_post(channel_jid, message_id, message)
+
+
+@mcp.tool()
+def delete_channel_post(channel_jid: str, message_id: str) -> dict[str, Any]:
+    """Delete a post from a channel this account administers. Irreversible: confirm first.
+
+    Args:
+        channel_jid: Channel JID from list_channels
+        message_id: The post's message_id from list_channel_messages
+
+    Returns:
+        A dictionary with success status and a status message
+    """
+    return actions.delete_channel_post(channel_jid, message_id)
+
+
+@mcp.tool()
+def follow_channel(channel: str, follow: bool = True) -> dict[str, Any]:
+    """Follow or unfollow a channel.
+
+    Args:
+        channel: Channel JID ("...@newsletter") or invite link (https://whatsapp.com/channel/...)
+        follow: True to follow, False to unfollow
+
+    Returns:
+        A dictionary with success status and the channel's details
+    """
+    return actions.follow_channel(channel, follow)
+
+
+@mcp.tool()
+def create_channel(name: str, description: str = "", picture_path: str = "") -> dict[str, Any]:
+    """Create a new WhatsApp channel owned by this account. Confirm with the user first.
+
+    Args:
+        name: Channel name
+        description: Optional description
+        picture_path: Optional absolute path to a picture (converted to a square JPEG)
+
+    Returns:
+        A dictionary with success status and the new channel's JID and invite link
+    """
+    return actions.create_channel(name, description, picture_path)
 
 
 def shutdown_handler(signum, frame):
