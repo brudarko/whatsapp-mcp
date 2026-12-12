@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from mcp.server.fastmcp import FastMCP, Image
 from pydantic import Field
 
+import document_reader
 import media_preview
 import transcription
 from mcp_config import resolve_host, resolve_port, resolve_transport
@@ -37,6 +38,12 @@ from whatsapp import (
     get_sender_name as whatsapp_get_sender_name,
 )
 from whatsapp import (
+    list_channel_messages as whatsapp_list_channel_messages,
+)
+from whatsapp import (
+    list_channels as whatsapp_list_channels,
+)
+from whatsapp import (
     list_chats as whatsapp_list_chats,
 )
 from whatsapp import (
@@ -52,6 +59,9 @@ from whatsapp import (
     send_audio_message as whatsapp_audio_voice_message,
 )
 from whatsapp import (
+    send_channel_message as whatsapp_send_channel_message,
+)
+from whatsapp import (
     send_file as whatsapp_send_file,
 )
 from whatsapp import (
@@ -59,6 +69,9 @@ from whatsapp import (
 )
 from whatsapp import (
     send_reaction as whatsapp_send_reaction,
+)
+from whatsapp import (
+    stored_filename as whatsapp_stored_filename,
 )
 
 # Initialize FastMCP server. Env-var handling is deferred to the __main__ block
@@ -592,6 +605,123 @@ def transcribe_audio(message_id: str, chat_jid: str, force: bool = False) -> dic
         "message": "Transcribed",
         "transcript": f"{transcription.label(model, provider)}{text}",
     }
+
+
+@mcp.tool()
+def read_document(
+    message_id: str,
+    chat_jid: str,
+    max_chars: int = document_reader.DEFAULT_MAX_CHARS,
+    include_page_images: bool = True,
+) -> Any:
+    """Read the text of a document sent in WhatsApp (PDF, DOCX, XLSX, PPTX, TXT, CSV...).
+
+    Use this instead of download_media whenever you need what a document says:
+    download_media only returns a file path that clients without filesystem
+    access cannot open. PDF pages with no text layer (scans, photos of paper,
+    ID cards) come back as page images so they can still be read; for those,
+    read the numbers from the image rather than guessing.
+
+    Args:
+        message_id: The ID of the message containing the document
+        chat_jid: The JID of the chat containing the message
+        max_chars: Maximum characters of text to return (default 20000, max 200000)
+        include_page_images: Return images of PDF pages that have no text layer (default true, up to 3 pages)
+
+    Returns:
+        A dictionary with the extracted text, followed by page images when a PDF page is image-only
+    """
+    try:
+        document_reader.validate_max_chars(max_chars)
+    except document_reader.DocumentError as exc:
+        return {"success": False, "message": str(exc)}
+
+    file_path = whatsapp_download_media(message_id, chat_jid)
+    if not file_path:
+        return {
+            "success": False,
+            "message": (
+                "Could not obtain the file. WhatsApp expires media after a while, "
+                "so an old document may no longer be downloadable."
+            ),
+        }
+
+    try:
+        doc = document_reader.read_document(file_path, max_chars=max_chars, render_image_pages=include_page_images)
+    except document_reader.DocumentError as exc:
+        return {"success": False, "message": str(exc), "file_path": file_path}
+
+    result: dict[str, Any] = {
+        "success": True,
+        "file_name": whatsapp_stored_filename(message_id, chat_jid) or os.path.basename(file_path),
+        "text": doc.text,
+        "truncated": doc.truncated,
+    }
+    if doc.page_count is not None:
+        result["page_count"] = doc.page_count
+    if doc.image_only_pages:
+        result["image_only_pages"] = doc.image_only_pages
+        result["note"] = (
+            "Some pages have no text layer; their images follow."
+            if doc.page_images
+            else "Some pages have no text layer; call again with include_page_images=true to see them."
+        )
+    if not doc.page_images:
+        return result
+    return [result, *(Image(data=png, format="png") for _page, png in doc.page_images)]
+
+
+@mcp.tool()
+def list_channels() -> dict[str, Any]:
+    """List the WhatsApp channels (newsletters) this account follows or administers.
+
+    Each channel has its JID (needed by the other channel tools), name,
+    description, subscriber count, the account's role and can_post (true for
+    admin/owner). Channels are fetched live from WhatsApp.
+
+    Returns:
+        A dictionary with success status and a list of channels
+    """
+    return whatsapp_list_channels()
+
+
+@mcp.tool()
+def list_channel_messages(channel_jid: str, limit: int = 20, before_server_id: int = 0) -> dict[str, Any]:
+    """Read recent posts of a WhatsApp channel (newsletter), newest first.
+
+    Posts are fetched live from WhatsApp; they are not in list_messages. Each
+    post has its server_id, timestamp, text or caption, media_type/filename,
+    views and reaction counts.
+
+    Args:
+        channel_jid: Channel JID from list_channels (e.g. "120363...@newsletter")
+        limit: Number of posts to return (default 20, max 100)
+        before_server_id: Page back: only return posts older than this server_id
+
+    Returns:
+        A dictionary with success status and the channel's posts
+    """
+    return whatsapp_list_channel_messages(channel_jid, limit, before_server_id)
+
+
+@mcp.tool()
+def send_channel_message(channel_jid: str, message: str = "", media_path: str = "") -> dict[str, Any]:
+    """Post to a WhatsApp channel (newsletter) this account administers.
+
+    Posts go to every follower of the channel, so confirm the exact text with
+    the user before calling. Only admins and owners can post (see can_post in
+    list_channels). Media can be an image, video or document; message becomes
+    its caption. media_path follows the same allowed-folder rules as send_file.
+
+    Args:
+        channel_jid: Channel JID from list_channels (e.g. "120363...@newsletter")
+        message: Text of the post, or caption when media_path is given
+        media_path: Optional absolute path to an image, video or document
+
+    Returns:
+        A dictionary with success status, a status message and the post's IDs
+    """
+    return whatsapp_send_channel_message(channel_jid, message, media_path)
 
 
 def shutdown_handler(signum, frame):

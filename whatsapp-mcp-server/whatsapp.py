@@ -2,6 +2,7 @@ import json
 import os
 import os.path
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -1423,3 +1424,58 @@ def download_media(message_id: str, chat_jid: str) -> str | None:
     except Exception as e:
         print(f"Unexpected error: {str(e)}")
         return None
+
+
+# --------------------------------------------------------------------------
+# Channels (newsletters). Posts are fetched live from the bridge, not stored
+# in messages.db: a linked device only sees channel posts when it asks.
+
+
+def _bridge_channel_call(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+    """Call a bridge channel endpoint and always return a dict with success/message."""
+    url = f"{WHATSAPP_API_BASE_URL}{path}"
+    try:
+        response = requests.request(method, url, headers=_bridge_headers(), timeout=45, **kwargs)
+    except requests.RequestException as e:
+        return {"success": False, "message": f"Could not reach the WhatsApp bridge: {e}"}
+    try:
+        body = response.json()
+    except ValueError:
+        return {"success": False, "message": f"Bridge error: HTTP {response.status_code} - {response.text.strip()}"}
+    if not isinstance(body, dict):
+        return {"success": False, "message": "Unexpected bridge response"}
+    body.setdefault("success", response.ok)
+    if not response.ok:
+        body["success"] = False
+        body.setdefault("message", f"Bridge error: HTTP {response.status_code}")
+    return body
+
+
+def list_channels() -> dict[str, Any]:
+    return _bridge_channel_call("GET", "/newsletters")
+
+
+def list_channel_messages(channel_jid: str, limit: int = 20, before_server_id: int = 0) -> dict[str, Any]:
+    params: dict[str, Any] = {"jid": channel_jid, "count": limit}
+    if before_server_id:
+        params["before"] = before_server_id
+    return _bridge_channel_call("GET", "/newsletters/messages", params=params)
+
+
+def send_channel_message(channel_jid: str, message: str = "", media_path: str = "") -> dict[str, Any]:
+    payload: dict[str, Any] = {"jid": channel_jid, "message": message}
+    if media_path:
+        payload["media_path"] = media_path
+    return _bridge_channel_call("POST", "/newsletters/send", json=payload)
+
+
+def stored_filename(message_id: str, chat_jid: str) -> str | None:
+    """Original filename the sender gave an attachment, when the bridge stored one."""
+    try:
+        with closing(_connect_messages_db()) as conn:
+            row = conn.execute(
+                "SELECT filename FROM messages WHERE id = ? AND chat_jid = ?", (message_id, chat_jid)
+            ).fetchone()
+    except (sqlite3.Error, FileNotFoundError):
+        return None
+    return row[0] if row and row[0] else None

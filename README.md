@@ -334,6 +334,52 @@ below 4 MB are returned unchanged and anything else reports what is missing.
 `max_dimension` must be an integer from `1` to `2048`. Invalid values are
 rejected before the server downloads or renders any media.
 
+#### `read_document`
+
+Read the text of a document attachment — PDF, DOCX, XLSX, PPTX and plain-text
+formats (TXT, CSV, MD, JSON, XML, HTML, VCF…) — for clients with no filesystem
+access. PDF text comes from its text layer (pypdfium2); pages without one
+(scans, photos of paper) are also returned as PNG images, up to 3 pages, so
+they can still be read.
+
+**Parameters:**
+
+- `message_id` (required): ID of the message with the document
+- `chat_jid` (required): JID of the chat containing the message
+- `max_chars` (optional): maximum characters of text, default `20000`, max `200000`
+- `include_page_images` (optional): return images of PDF pages without text, default `true`
+
+#### `list_channels`
+
+List the WhatsApp channels (newsletters) the account follows or runs, with
+JID, name, description, subscriber count, the account's `role` and `can_post`.
+Fetched live from WhatsApp.
+
+#### `list_channel_messages`
+
+Read a channel's recent posts, newest first: `server_id`, timestamp, text or
+caption, `media_type`/`filename`, views, total reactions and the top 5 emojis.
+Channel posts are not stored in `messages.db`, so they do not appear in
+`list_messages`.
+
+**Parameters:**
+
+- `channel_jid` (required): channel JID from `list_channels`
+- `limit` (optional): posts to return, default `20`, max `100`
+- `before_server_id` (optional): page back to posts older than this `server_id`
+
+#### `send_channel_message`
+
+Post text, or an image/video/document with a caption, to a channel the
+account administers (`can_post`). Media paths follow the same confinement as
+`send_file`. Non-admin channels are refused before anything is sent.
+
+**Parameters:**
+
+- `channel_jid` (required): channel JID from `list_channels`
+- `message` (optional): text, or caption when `media_path` is given
+- `media_path` (optional): absolute path to an image, video or document
+
 #### `transcribe_audio`
 
 Transcribe a voice note with whisper.cpp (the default) or an OpenAI-compatible
