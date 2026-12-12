@@ -494,6 +494,33 @@ Copy `.env.example` to `.env` and configure as needed:
 | `WHATSAPP_MCP_HOST`    | `127.0.0.1`                              | Bind address for the `http`/`sse` transports |
 | `WHATSAPP_MCP_PORT`    | `8000`                                   | Port for the `http`/`sse` transports |
 | `WHATSAPP_PARENT_WATCHDOG_S` | `30`                              | Stdio parent-liveness poll interval (seconds); exits on parent reparent only |
+| `WHATSAPP_CLAUDE_CHANNEL` | `false` | Push incoming messages into the Claude Code session as a channel (stdio only) |
+| `WHATSAPP_CHANNEL_ALLOW` | `unset` | Comma-separated phone numbers, JIDs or group JIDs forwarded by the channel; `*` forwards every chat |
+| `WHATSAPP_CHANNEL_POLL_MS` | `1000` | How often the channel checks messages.db for new messages (minimum 200) |
+
+### Claude Code channel (real-time incoming messages)
+
+With `WHATSAPP_CLAUDE_CHANNEL=true` the server becomes a
+[Claude Code channel](https://code.claude.com/docs/en/channels): every new
+incoming message from an allowed chat is pushed into the running Claude Code
+session, so Claude can react to replies without polling. The server tails
+`messages.db`, so the bridge's outbound webhook is unaffected.
+
+```bash
+claude mcp add whatsapp-local \
+  -e WHATSAPP_CLAUDE_CHANNEL=true \
+  -e WHATSAPP_CHANNEL_ALLOW=5511999990000,120363000000000000@g.us \
+  -- uv --directory /path/to/whatsapp-mcp/whatsapp-mcp-server run main.py
+claude --dangerously-load-development-channels server:whatsapp-local
+```
+
+Channels need the stdio transport and a claude.ai login; Team and Enterprise
+organizations must allow channels. Messages you send yourself, history sync
+backfill, status updates, newsletters and reactions are not forwarded.
+
+> **Security:** anyone who can message your account can put text in front of
+> the agent. Only chats or senders in `WHATSAPP_CHANNEL_ALLOW` are forwarded;
+> an empty list forwards nothing, and `*` forwards everything.
 
 ### MCP transport (stdio vs http/sse)
 

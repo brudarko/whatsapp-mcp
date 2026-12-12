@@ -4,9 +4,11 @@ import sys
 import tempfile
 from typing import Annotated, Any
 
+import anyio
 from mcp.server.fastmcp import FastMCP, Image
 from pydantic import Field
 
+import claude_channel
 import media_preview
 import transcription
 from mcp_config import resolve_host, resolve_port, resolve_transport
@@ -624,4 +626,16 @@ if __name__ == "__main__":
 
     if transport == "stdio":
         install_stdio_parent_watchdog("WHATSAPP_PARENT_WATCHDOG_S", parent_pid=parent_pid)
-    mcp.run(transport=transport)
+
+    # Claude Code channels are stdio-only: the session that spawned the server
+    # is the one that receives the pushed messages.
+    try:
+        channel_watcher = claude_channel.watcher_from_env()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    if channel_watcher is not None and transport == "stdio":
+        anyio.run(claude_channel.run_stdio_with_channel, mcp._mcp_server, channel_watcher)
+    else:
+        if channel_watcher is not None:
+            print("whatsapp channel: ignored, it needs the stdio transport", file=sys.stderr)
+        mcp.run(transport=transport)
