@@ -54,6 +54,12 @@ class TestParseAllowlist:
         assert "5547999990000@s.whatsapp.net" in allowed
         assert "120363@g.us" in allowed
 
+    def test_brazilian_mobile_matches_with_and_without_ninth_digit(self):
+        assert "554999260830@s.whatsapp.net" in parse_allowlist("5549999260830")
+        assert "5549999260830@s.whatsapp.net" in parse_allowlist("554999260830")
+        assert parse_allowlist("551133334444") >= {"551133334444"}
+        assert "5511933334444" not in parse_allowlist("551133334444")
+
 
 class TestPollOnce:
     def test_first_poll_starts_from_now(self):

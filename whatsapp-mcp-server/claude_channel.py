@@ -83,8 +83,23 @@ def parse_allowlist(raw: str | None) -> set[str] | None:
         digits = "".join(ch for ch in user if ch.isdigit())
         if not digits:
             continue
-        allowed.update(whatsapp._sender_aliases(digits))
+        for variant in _brazil_mobile_variants(digits):
+            allowed.update(whatsapp._sender_aliases(variant))
     return allowed
+
+
+def _brazil_mobile_variants(digits: str) -> list[str]:
+    """Both forms of a Brazilian mobile number, with and without the leading 9.
+
+    Brazil added a ninth digit to mobile numbers, but many WhatsApp accounts
+    still use the older 8-digit JID (55 + area code + 8 digits). People write
+    the number they dial, so accept either and match whichever WhatsApp uses.
+    """
+    if digits.startswith("55") and len(digits) == 13 and digits[4] == "9":
+        return [digits, digits[:4] + digits[5:]]
+    if digits.startswith("55") and len(digits) == 12 and digits[4] in "6789":
+        return [digits, digits[:4] + "9" + digits[4:]]
+    return [digits]
 
 
 def _identity_forms(value: str) -> set[str]:
